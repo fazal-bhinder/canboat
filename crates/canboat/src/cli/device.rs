@@ -637,7 +637,13 @@ mod tests {
         // The node options: the CAN controllers and the AOS simulator.
         let err = parse(&["-a", "9"]).check(Some(Kind::NGT1)).unwrap_err();
         assert!(err.to_string().contains("--kind aos"), "{err}");
-        for kind in [Kind::SocketCan, Kind::Canalyst, Kind::UsbCanA, Kind::Aos] {
+        for kind in [
+            Kind::SocketCan,
+            Kind::Canalyst,
+            Kind::UsbCanA,
+            Kind::Slcan,
+            Kind::Aos,
+        ] {
             assert!(
                 parse(&["-a", "9", "-u", "1", "-n"])
                     .check(Some(kind))
@@ -775,6 +781,7 @@ mod tests {
                 "socketcan",
                 "canalyst",
                 "usb-can-a",
+                "slcan",
             ]
         );
     }
