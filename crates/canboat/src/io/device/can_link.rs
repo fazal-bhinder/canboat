@@ -5,7 +5,8 @@
 //! Requests, sends the Heartbeat and Product Information, and frames what
 //! the application sends. The node itself is [`super::iso11783_node`];
 //! this module moves its frames over the adapter's [`Link`]: the CANalyst-II
-//! ([`super::canalyst`]) and the Waveshare USB-CAN-A ([`super::usb_can_a`]).
+//! ([`super::canalyst`]), the Waveshare USB-CAN-A ([`super::usb_can_a`])
+//! and the adapters with candleLight firmware ([`super::gs_usb`]).
 //!
 //! A reader thread turns packets into CAN frames; a worker thread owns
 //! the node and the writer, and takes both the received frames and the

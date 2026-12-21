@@ -198,11 +198,11 @@ pub struct DeviceArgs {
     )]
     pub bitrate: Option<u32>,
 
-    /// The CAN channel of a two-channel adapter.
+    /// The CAN channel of an adapter that has more than one.
     #[arg(
         long,
         value_name = "N",
-        help = help::only_help(Setting::Channel, "the CAN channel, 0 or 1 [default: 0]."),
+        help = help::only_help(Setting::Channel, "the CAN channel, from 0 [default: 0]."),
         help_heading = help::can_heading()
     )]
     pub channel: Option<u8>,
@@ -637,7 +637,13 @@ mod tests {
         // The node options: the CAN controllers and the AOS simulator.
         let err = parse(&["-a", "9"]).check(Some(Kind::NGT1)).unwrap_err();
         assert!(err.to_string().contains("--kind aos"), "{err}");
-        for kind in [Kind::SocketCan, Kind::Canalyst, Kind::UsbCanA, Kind::Aos] {
+        for kind in [
+            Kind::SocketCan,
+            Kind::Canalyst,
+            Kind::UsbCanA,
+            Kind::GsUsb,
+            Kind::Aos,
+        ] {
             assert!(
                 parse(&["-a", "9", "-u", "1", "-n"])
                     .check(Some(kind))
@@ -775,6 +781,7 @@ mod tests {
                 "socketcan",
                 "canalyst",
                 "usb-can-a",
+                "gs-usb",
             ]
         );
     }
