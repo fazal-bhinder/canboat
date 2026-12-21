@@ -673,6 +673,7 @@ impl Device {
             Kind::Aos => Some("canboat-aos"),
             Kind::Canalyst => Some("canboat-canalyst"),
             Kind::UsbCanA => Some("canboat-usb-can-a"),
+            Kind::Ebyte => Some("canboat-ebyte"),
             Kind::Candump => Some("canboat-candump"),
             _ => None,
         });
@@ -901,7 +902,9 @@ impl Device {
             Kind::UsbCanA => Box::new(raw_codec::UsbCanA::new(
                 self.bitrate.unwrap_or(NMEA_2000_BITRATE),
             )?),
-            Kind::Ebyte => Box::new(raw_codec::Ebyte::default()),
+            Kind::Ebyte => Box::new(raw_codec::Ebyte::new(
+                self.bitrate.unwrap_or(NMEA_2000_BITRATE),
+            )),
             _ => return None,
         })
     }

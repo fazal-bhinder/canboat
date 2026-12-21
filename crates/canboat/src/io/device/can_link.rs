@@ -5,7 +5,8 @@
 //! Requests, sends the Heartbeat and Product Information, and frames what
 //! the application sends. The node itself is [`super::iso11783_node`];
 //! this module moves its frames over the adapter's [`Link`]: the CANalyst-II
-//! ([`super::canalyst`]) and the Waveshare USB-CAN-A ([`super::usb_can_a`]).
+//! ([`super::canalyst`]), the Waveshare USB-CAN-A ([`super::usb_can_a`])
+//! and the EByte ECAN gateways ([`super::ebyte`]).
 //!
 //! A reader thread turns packets into CAN frames; a worker thread owns
 //! the node and the writer, and takes both the received frames and the
@@ -202,11 +203,11 @@ fn read_frames<L: Link>(
         let when = now_ms();
         let mut frames = Vec::new();
         L::decode(&mut decoder, &buf[..n], &mut frames);
-        if let Some(why) = L::ended(&decoder) {
-            let _ = input.send(Input::Gone(io::Error::other(why)));
+        if !frames.is_empty() && input.send(Input::Rx(frames, when)).is_err() {
             return;
         }
-        if !frames.is_empty() && input.send(Input::Rx(frames, when)).is_err() {
+        if let Some(why) = L::ended(&decoder) {
+            let _ = input.send(Input::Gone(io::Error::other(why)));
             return;
         }
     }

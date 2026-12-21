@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
 use std::time::Duration;
 
-use crate::engine::codec::ebyte::{FRAME_LEN, Records, encode_frame};
+use crate::engine::codec::ebyte::{FRAME_LEN, Records, SATURATED, encode_frame};
 use crate::engine::codec::raw_can::CanFrame;
 
 use super::DeviceHandle;
@@ -28,20 +28,17 @@ impl Link for Ebyte {
     const READ_LEN: usize = 64 * FRAME_LEN;
     type Decoder = Records;
 
-    /// A 250 kbit/s frame is 175 bit times on the wire, and the gateway needs a
-    /// margin to queue it; the same spacing the USB-CAN-A gateway needs.
+    /// As for the USB-CAN-A: no faster than the bus takes the frames, so the
+    /// gateway's transmit buffer does not overflow.
     fn write_gap(bitrate: u32) -> Duration {
-        let bits = Duration::from_micros(175_000_000 / u64::from(bitrate.max(1)));
-        bits.max(Duration::from_micros(700))
+        crate::engine::codec::usb_can_a::write_gap(bitrate)
     }
 
     /// The gateway answering "Sorry,Limited" instead of passing frames on
     /// is the end of the stream: it has no free client slot and will not
     /// send anything else.
     fn ended(decoder: &Records) -> Option<String> {
-        decoder.saturated.then(|| {
-            "the EByte gateway is saturated with TCP clients (it answered \"Sorry,Limited\")".into()
-        })
+        decoder.saturated.then(|| SATURATED.into())
     }
 
     fn decode(decoder: &mut Records, bytes: &[u8], frames: &mut Vec<CanFrame>) {

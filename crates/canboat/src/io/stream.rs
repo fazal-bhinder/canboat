@@ -814,10 +814,7 @@ impl<R: Read> FrameReader for EbyteReader<R> {
             // is still read, then this ends the conversion with the reason
             // rather than looking like a short capture.
             if self.records.saturated {
-                return Err(io::Error::other(
-                    "the capture holds the EByte gateway's \"Sorry,Limited\" reply: it was \
-                     saturated with TCP clients and did not pass frames on",
-                ));
+                return Err(io::Error::other(crate::engine::codec::ebyte::SATURATED));
             }
             let n = self.inner.read(&mut self.buf[..])?;
             if n == 0 {
@@ -838,8 +835,10 @@ impl<R: Read> FrameReader for EbyteReader<R> {
                 )
             });
             for event in events {
-                if let Event::Frame(frame) = event {
-                    self.queue.push_back(frame);
+                match event {
+                    Event::Frame(f) => self.queue.push_back(f),
+                    Event::Error(e) => log::warn!("ebyte: {e}"),
+                    Event::Send(_) => {}
                 }
             }
         }

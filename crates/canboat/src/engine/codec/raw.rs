@@ -16,6 +16,7 @@
 //! | [`Bst95`] | Actisense BST-95 "CAN Actisense": W2K-1, PRO-NDC-1E2K, NGX | 29-bit | 29-bit |
 //! | [`Canalyst`] | CANalyst-II, Waveshare USB-CAN-B | both | both |
 //! | [`UsbCanA`] | Waveshare USB-CAN-A | both | both |
+//! | [`Ebyte`] | EByte ECAN-E01, ECAN-W01 | both | both |
 //! | [`Ydwg`] | Yacht Devices RAW: YDWG-02, YDEN-02, YDNR-02, YDNU-02 | 29-bit | no |
 //! | [`Mxpgn`] | ShipModul MiniPlex `$MXPGN`, and Actisense's | 29-bit | no |
 //!
@@ -320,9 +321,21 @@ impl RawCodec for UsbCanA {
 /// is no configuration packet to open with - the gateway's bit rate is set
 /// with EByte's own tool, and the in-band command is never sent unasked.
 /// Remote frames are skipped.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Ebyte {
     records: ebyte::Records,
+    bitrate: u32,
+}
+
+impl Ebyte {
+    /// A codec for a gateway whose bus runs at `bitrate`, which only spaces
+    /// the writes ([`RawCodec::write_gap`]): it does not set the gateway's.
+    pub fn new(bitrate: u32) -> Self {
+        Self {
+            records: ebyte::Records::default(),
+            bitrate,
+        }
+    }
 }
 
 impl RawCodec for Ebyte {
@@ -337,10 +350,7 @@ impl RawCodec for Ebyte {
         let (was_saturated, skipped) = (self.records.saturated, self.records.skipped);
         self.records.push(bytes, |f| events.push(Event::Frame(f)));
         if self.records.saturated && !was_saturated {
-            events.push(Event::Error(
-                "the EByte gateway is saturated with TCP clients (it answered \"Sorry,Limited\")"
-                    .into(),
-            ));
+            events.push(Event::Error(ebyte::SATURATED.into()));
         } else if self.records.skipped != skipped {
             events.push(Event::Error(format!(
                 "skipped {} bytes to find an EByte record",
@@ -354,6 +364,10 @@ impl RawCodec for Ebyte {
         let mut out = Vec::new();
         ebyte::encode_frame(frame, &mut out);
         Ok(out)
+    }
+
+    fn write_gap(&self) -> Duration {
+        usb_can_a::write_gap(self.bitrate)
     }
 }
 
@@ -720,11 +734,12 @@ mod tests {
     fn what_a_codec_refuses_matches_its_capabilities() {
         let standard = CanFrame::standard(0x123, &[1]).unwrap();
         let extended = ext(MASTERBUS_ID, &[1]);
-        let codecs: [Box<dyn RawCodec>; 7] = [
+        let codecs: [Box<dyn RawCodec>; 8] = [
             Box::new(Candump::new()),
             Box::new(Bst95::new()),
             Box::new(Canalyst::new()),
             Box::new(UsbCanA::new(250_000).unwrap()),
+            Box::new(Ebyte::new(250_000)),
             Box::new(Ydwg::new()),
             Box::new(Mxpgn::miniplex()),
             Box::new(Mxpgn::actisense()),
@@ -769,6 +784,21 @@ mod tests {
         let frame = ext(MASTERBUS_ID, &[1, 2, 3, 4, 5, 6, 7, 8]);
         let wire = codec.send(&frame).unwrap();
         assert_eq!(receive(&mut codec, &wire), [frame]);
+    }
+
+    #[test]
+    fn ebyte_round_trips_both_kinds_and_spaces_its_writes() {
+        let mut codec = Ebyte::new(250_000);
+        assert!(codec.open().is_empty());
+        assert_eq!(codec.write_gap(), Duration::from_micros(700));
+        for f in [
+            ext(MASTERBUS_ID, &[0; 8]),
+            CanFrame::standard(0x7e6, &[9]).unwrap(),
+        ] {
+            let wire = codec.send(&f).unwrap();
+            assert_eq!(wire.len(), ebyte::FRAME_LEN);
+            assert_eq!(receive(&mut codec, &wire), [f]);
+        }
     }
 
     #[test]

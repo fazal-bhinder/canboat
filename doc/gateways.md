@@ -37,8 +37,8 @@ set to, by Actisense's names (`--data-format`, default `ngt-actisense`):
 - **Read/write:** `udp://[bind:]port` only receives. A W2K-1 sends
   `ngt-actisense` but does not take it; canboat does not handle that yet.
 - **J1939** (`--protocol j1939`): ISO TP messages are received wherever it says
-  yes. They are sent on SocketCAN, the CANalyst-II and the USB-CAN-A, where
-  canboat is the node, and frame by frame on a Yacht
+  yes. They are sent on SocketCAN, the CANalyst-II, the USB-CAN-A and an
+  EByte ECAN, where canboat is the node, and frame by frame on a Yacht
   Devices RAW gateway, an Actisense gateway in `raw-ascii` or
   `raw-actisense`, and `candump`. A BAM's data packets go 50 ms apart. A
   Yacht Devices gateway sends them from its own address, so an RTS/CTS
@@ -203,6 +203,20 @@ its SocketCAN daemon adds a channel as `cansub0`
 (`cansub_daemon --remote <ip>@1 --bitrate 250000`), or python-can's
 `can_bridge` with the [python-can-cansub](https://pypi.org/project/python-can-cansub/) plugin
 forwards a channel to `vcan0`. canboat opens either with `--kind socketcan`.
+
+### EByte ECAN-E01 and ECAN-W01
+
+These gateways put a CAN bus on Ethernet (E01, E01S) or WiFi (W01, W01S), and
+canboat is the node on them too: `canboat interface --kind ebyte
+tcp://192.168.4.101`. Set the gateway up first with EByte's own tool:
+
+- **Bit rate: 250 kbit/s.** They are *not* shipped set to NMEA 2000's rate: an
+  E01 comes at 1000 kbit/s, a W01 at 100. At the wrong rate nothing is
+  received. canboat does not set or read the gateway's rate; `--bitrate` only
+  tells canboat what the bus runs at.
+- **Mode: TCP Server** on the CAN port, 8881 for CAN1. canboat is the client.
+- When its TCP client slots are all taken the gateway answers `Sorry,Limited`,
+  which canboat reports; disconnect another client.
 
 ### The CANalyst-II on Windows
 

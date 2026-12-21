@@ -211,6 +211,8 @@ Binary input formats (forced with --from; a .ebl file is recognised by name):
   actisense-ebl  Actisense .ebl binary log
   n2k-actisense  Actisense N2K Actisense (BST-D0): a W2K-1 or PRO-NDC-1E2K in Actisense mode
   raw-actisense  Actisense RAW Actisense (BST-95): a PRO-NDC-1E2K or W2K-1 in CAN Actisense mode
+  usb-can-a      Waveshare USB-CAN-A frames, as its serial port sends them
+  ebyte          EByte ECAN-E01/ECAN-W01 records, as the gateway sends them over TCP
 
 Container files (unwrapped automatically by file extension):
   .pcap / .pcap.gz   libpcap SocketCAN capture (link-type 227)

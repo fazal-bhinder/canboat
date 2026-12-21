@@ -17,7 +17,7 @@ use crate::engine::BusProtocol;
 /// `canboat interface --kind` takes: `actisense` (the NGT-1),
 /// `actisense:raw-ascii` and the other data formats of an Actisense
 /// gateway, `yachtd`, `miniplex`, `seasmart`, `ikonvert`, `maretron`,
-/// `aos`, `socketcan`, `canalyst` and `usb-can-a`, as well as canboat
+/// `aos`, `socketcan`, `canalyst`, `usb-can-a` and `ebyte`, as well as canboat
 /// 8.3.0's `ngt1`, `w2k-ascii` and `ydwg`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

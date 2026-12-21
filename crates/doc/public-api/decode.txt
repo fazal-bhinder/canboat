@@ -388,6 +388,18 @@ impl core::fmt::Debug for canboat::codec::raw::Capabilities
 pub fn canboat::codec::raw::Capabilities::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for canboat::codec::raw::Capabilities
 impl core::marker::StructuralPartialEq for canboat::codec::raw::Capabilities
+pub struct canboat::codec::raw::Ebyte
+impl canboat::codec::raw::Ebyte
+pub fn canboat::codec::raw::Ebyte::new(u32) -> Self
+impl canboat::codec::raw::RawCodec for canboat::codec::raw::Ebyte
+pub fn canboat::codec::raw::Ebyte::capabilities(&self) -> canboat::codec::raw::Capabilities
+pub fn canboat::codec::raw::Ebyte::close(&mut self) -> alloc::vec::Vec<u8>
+pub fn canboat::codec::raw::Ebyte::open(&mut self) -> alloc::vec::Vec<u8>
+pub fn canboat::codec::raw::Ebyte::receive(&mut self, &[u8], &mut alloc::vec::Vec<canboat::codec::raw::Event>)
+pub fn canboat::codec::raw::Ebyte::send(&mut self, &canboat::codec::raw::CanFrame) -> core::result::Result<alloc::vec::Vec<u8>, canboat::codec::Refused>
+pub fn canboat::codec::raw::Ebyte::write_gap(&self) -> core::time::Duration
+impl core::fmt::Debug for canboat::codec::raw::Ebyte
+pub fn canboat::codec::raw::Ebyte::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct canboat::codec::raw::Mxpgn
 impl canboat::codec::raw::Mxpgn
 pub fn canboat::codec::raw::Mxpgn::actisense() -> Self
@@ -457,6 +469,13 @@ pub fn canboat::codec::raw::Candump::open(&mut self) -> alloc::vec::Vec<u8>
 pub fn canboat::codec::raw::Candump::receive(&mut self, &[u8], &mut alloc::vec::Vec<canboat::codec::raw::Event>)
 pub fn canboat::codec::raw::Candump::send(&mut self, &canboat::codec::raw::CanFrame) -> core::result::Result<alloc::vec::Vec<u8>, canboat::codec::Refused>
 pub fn canboat::codec::raw::Candump::write_gap(&self) -> core::time::Duration
+impl canboat::codec::raw::RawCodec for canboat::codec::raw::Ebyte
+pub fn canboat::codec::raw::Ebyte::capabilities(&self) -> canboat::codec::raw::Capabilities
+pub fn canboat::codec::raw::Ebyte::close(&mut self) -> alloc::vec::Vec<u8>
+pub fn canboat::codec::raw::Ebyte::open(&mut self) -> alloc::vec::Vec<u8>
+pub fn canboat::codec::raw::Ebyte::receive(&mut self, &[u8], &mut alloc::vec::Vec<canboat::codec::raw::Event>)
+pub fn canboat::codec::raw::Ebyte::send(&mut self, &canboat::codec::raw::CanFrame) -> core::result::Result<alloc::vec::Vec<u8>, canboat::codec::Refused>
+pub fn canboat::codec::raw::Ebyte::write_gap(&self) -> core::time::Duration
 impl canboat::codec::raw::RawCodec for canboat::codec::raw::Mxpgn
 pub fn canboat::codec::raw::Mxpgn::capabilities(&self) -> canboat::codec::raw::Capabilities
 pub fn canboat::codec::raw::Mxpgn::close(&mut self) -> alloc::vec::Vec<u8>
