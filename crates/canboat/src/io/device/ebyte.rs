@@ -58,6 +58,12 @@ impl Link for Ebyte {
         decoder.flush(|f| frames.push(f));
     }
 
+    /// The end of the stream lets out what a pause keeps: a record ending
+    /// in what may be the start of the reply.
+    fn end(decoder: &mut Records, frames: &mut Vec<CanFrame>) {
+        decoder.finish(|f| frames.push(f));
+    }
+
     fn encode(frames: &[CanFrame], out: &mut Vec<u8>) {
         for f in frames {
             encode_frame(f, out);
@@ -106,6 +112,18 @@ mod tests {
         Ebyte::decode(&mut decoder, &record, &mut frames);
         assert!(frames.is_empty());
         Ebyte::idle(&mut decoder, &mut frames);
+        assert_eq!(frames.len(), 1);
+
+        // One ending in an `S` may end in the gateway's reply: a pause keeps
+        // it, the end of the stream lets it out.
+        let mut decoder = Records::default();
+        let mut frames = Vec::new();
+        let mut s = record;
+        s[12] = b'S';
+        Ebyte::decode(&mut decoder, &s, &mut frames);
+        Ebyte::idle(&mut decoder, &mut frames);
+        assert!(frames.is_empty());
+        Ebyte::end(&mut decoder, &mut frames);
         assert_eq!(frames.len(), 1);
     }
 

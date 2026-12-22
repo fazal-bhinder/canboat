@@ -84,12 +84,19 @@ pub trait RawCodec {
     /// are pushed onto `events`.
     fn receive(&mut self, bytes: &[u8], events: &mut Vec<Event>);
 
-    /// The gateway has gone quiet (a read timed out with nothing), or the
-    /// stream ended: push the frames held back, waiting on bytes that have
-    /// not come, onto `events`. An EByte record waits to see the start of
+    /// The gateway has gone quiet (a read timed out with nothing): push
+    /// the frames held back, waiting on bytes that have not come, onto
+    /// `events`. An EByte record waits to see the start of
     /// the next; most codecs hold nothing back. Nothing by default.
     fn idle(&mut self, events: &mut Vec<Event>) {
         let _ = events;
+    }
+
+    /// The stream has ended: push what is held back onto `events`. Unlike
+    /// [`idle`](Self::idle), no more bytes will come to decide it. The same
+    /// as [`idle`](Self::idle) by default.
+    fn end(&mut self, events: &mut Vec<Event>) {
+        self.idle(events)
     }
 
     /// Encode `frame` for the gateway.
@@ -131,6 +138,10 @@ impl<C: RawCodec + ?Sized> RawCodec for Box<C> {
 
     fn idle(&mut self, events: &mut Vec<Event>) {
         (**self).idle(events)
+    }
+
+    fn end(&mut self, events: &mut Vec<Event>) {
+        (**self).end(events)
     }
 
     fn send(&mut self, frame: &CanFrame) -> Result<Vec<u8>, Refused> {
@@ -371,6 +382,12 @@ impl RawCodec for Ebyte {
 
     fn idle(&mut self, events: &mut Vec<Event>) {
         self.records.flush(|f| events.push(Event::Frame(f)));
+    }
+
+    /// A record that a pause keeps, ending in what may be the start of the
+    /// reply, comes out at the end.
+    fn end(&mut self, events: &mut Vec<Event>) {
+        self.records.finish(|f| events.push(Event::Frame(f)));
     }
 
     fn receive(&mut self, bytes: &[u8], events: &mut Vec<Event>) {
@@ -834,6 +851,29 @@ mod tests {
         }
         // The first record is in line once the second is seen to start.
         assert_eq!(receive(&mut codec, &wire), frames);
+    }
+
+    /// A pause lets a lone record out, but not one that ends in what may
+    /// start the gateway's reply: the end of the stream lets that out.
+    #[test]
+    fn ebyte_lets_held_records_out_at_a_pause_or_the_end() {
+        let mut codec = Ebyte::new(250_000);
+        let frame = ext(MASTERBUS_ID, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let wire = codec.send(&frame).unwrap();
+        assert!(receive(&mut codec, &wire).is_empty());
+        let mut events = Vec::new();
+        codec.idle(&mut events);
+        assert_eq!(frames(events), [frame]);
+
+        let mut codec = Ebyte::new(250_000);
+        let frame = ext(MASTERBUS_ID, b"1234567S");
+        let wire = codec.send(&frame).unwrap();
+        assert!(receive(&mut codec, &wire).is_empty());
+        let mut events = Vec::new();
+        codec.idle(&mut events);
+        assert!(events.is_empty());
+        codec.end(&mut events);
+        assert_eq!(frames(events), [frame]);
     }
 
     #[test]

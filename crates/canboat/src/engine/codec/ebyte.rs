@@ -28,7 +28,9 @@
 //!
 //! A live reader calls [`Records::flush`] when the gateway goes quiet, so a
 //! record still waiting on what follows it comes out then rather than with the
-//! next frame on the bus.
+//! next frame on the bus. Bytes that may be the start of the reply below still
+//! wait at a pause, with the record they would end: a pause never decides
+//! something the bytes after it could change.
 //!
 //! When the gateway has more TCP clients than it allows it drops the connection
 //! and answers with the 13 ASCII bytes `Sorry,Limited`, which is reported as an
@@ -192,9 +194,12 @@ impl Records {
     /// calls this when a read times out, so the last frame before a pause
     /// is not held until the next one arrives.
     ///
-    /// Unlike the reads, a pause decides: a record not yet in line, or one
-    /// ending in what may be the start of [`LIMITED`], counts as it stands.
-    /// The gateway sends whole records, so a pause falls between them.
+    /// Unlike the reads, a pause decides a record not yet in line: the
+    /// gateway sends whole records, so a pause falls between them. Except
+    /// when the stream ends in what may be the start of [`LIMITED`]: the
+    /// next read decides whether that is the reply, which ends the records
+    /// where it starts, so those bytes and the records they may end wait
+    /// for it as without the pause.
     pub fn flush(&mut self, each: impl FnMut(CanFrame)) {
         if self.saturated {
             return;
@@ -220,8 +225,13 @@ impl Records {
                 self.saturated = true;
                 (at, true)
             }
-            None if until != Until::More => (self.buf.len(), true),
-            None => (self.buf.len() - limited_start(&self.buf), false),
+            None if until == Until::End => (self.buf.len(), true),
+            // A pause decides only when nothing may be the start of the
+            // reply; otherwise the bytes after it do, as for a read.
+            None => {
+                let held = limited_start(&self.buf);
+                (self.buf.len() - held, until == Until::Pause && held == 0)
+            }
         };
         let data = &self.buf[..end];
         let mut at = 0;
@@ -256,7 +266,7 @@ impl Records {
                 each(frame);
             }
         }
-        if self.saturated || (last && until != Until::Pause) {
+        if self.saturated || until == Until::End {
             self.buf.clear();
         } else {
             self.buf.drain(..at);
@@ -269,7 +279,8 @@ impl Records {
 enum Until {
     /// More bytes will come: wait for those that decide.
     More,
-    /// The gateway paused: decide the whole records, keep a cut one.
+    /// The gateway paused: decide the whole records, keep a cut one, and
+    /// what may be the start of the reply.
     Pause,
     /// The stream ended.
     End,
@@ -621,25 +632,75 @@ mod tests {
         (at_pause, rest)
     }
 
+    /// `wire` gives the same frames and the same saturation whatever
+    /// pauses fall in it: one at every offset, and two at every pair of
+    /// offsets. Returns the result without a pause.
+    fn pause_anywhere(wire: &[u8]) -> (Vec<CanFrame>, bool) {
+        let whole = read(&[wire]);
+        for a in 0..=wire.len() {
+            for b in a..=wire.len() {
+                let mut records = Records::default();
+                let mut got = Vec::new();
+                for part in [&wire[..a], &wire[a..b]] {
+                    records.push(part, |f| got.push(f));
+                    records.flush(|f| got.push(f));
+                }
+                records.push(&wire[b..], |f| got.push(f));
+                records.finish(|f| got.push(f));
+                assert_eq!((got, records.saturated), whole, "pauses at {a} and {b}");
+            }
+        }
+        whole
+    }
+
     /// On a quiet bus the frame before the pause comes out at the pause,
-    /// not with the next frame: the first one of a connection, and one that
-    /// ends in an `S` (which may start the reply).
+    /// not with the next frame: the first one of a connection, and the
+    /// last of several.
     #[test]
     fn a_pause_lets_the_last_frame_out() {
         let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
         let (now, later) = paused(&good, &[]);
         assert_eq!((now.len(), later.len()), (1, 0));
+        let (now, later) = paused(&good.repeat(3), &[]);
+        assert_eq!((now.len(), later.len()), (3, 0));
+    }
 
+    /// A frame that ends in an `S`, which may start the reply, waits at a
+    /// pause for the next read: the reply there would end the records at
+    /// its `S`, and the frame with them. The next frame, or the end of the
+    /// stream, lets it out.
+    #[test]
+    fn a_pause_keeps_a_frame_that_may_end_in_the_reply() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
         let mut s = good.clone();
         s[12] = b'S';
         let wire = [good.clone(), s.clone()].concat();
-        let mut records = Records::default();
-        let mut got = Vec::new();
-        records.push(&wire, |f| got.push(f));
-        assert_eq!(got.len(), 1, "the S waits for the next read");
-        records.flush(|f| got.push(f));
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[1].data[7], b'S');
+        let (now, later) = paused(&wire, &good);
+        assert_eq!((now.len(), later.len()), (1, 2));
+        assert_eq!(later[0].data[7], b'S');
+        // Its `S` was the start of the reply.
+        let (now, later) = paused(&wire, &LIMITED[1..]);
+        assert_eq!((now.len(), later.len()), (1, 0));
+        let (now, later) = paused(&wire, &[]);
+        assert_eq!((now.len(), later.len()), (1, 1));
+    }
+
+    /// The two streams of the review: the first byte of the reply right
+    /// after a record, and the start of the reply where a cut record's data
+    /// would be. A pause inside the reply changes neither: the record before
+    /// it comes out, and no frame is made of the reply.
+    #[test]
+    fn a_pause_inside_the_reply_changes_nothing() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let wire = [good.clone(), LIMITED.to_vec()].concat();
+        let (now, later) = paused(&wire[..FRAME_LEN + 1], &wire[FRAME_LEN + 1..]);
+        assert_eq!([now, later].concat(), frames(&good));
+        assert_eq!(pause_anywhere(&wire), (frames(&good), true));
+
+        let wire = [hex("88 1c ff 00 09"), LIMITED.to_vec()].concat();
+        let (now, later) = paused(&wire[..13], &wire[13..]);
+        assert!(now.is_empty() && later.is_empty(), "{now:?} {later:?}");
+        assert_eq!(pause_anywhere(&wire), (vec![], true));
     }
 
     /// A pause inside a record keeps the part that came, and the rest of
@@ -659,9 +720,43 @@ mod tests {
             let whole = frames(&wire);
             for a in 0..=wire.len() {
                 let (now, later) = paused(&wire[..a], &wire[a..]);
-                assert_eq!(now.len(), a / FRAME_LEN, "pause at {a}");
+                // Out at the pause: every whole record, unless the bytes
+                // there may start the reply. Then the next read decides the
+                // records it may end, as without the pause.
+                if limited_start(&wire[..a]) == 0 {
+                    assert_eq!(now.len(), a / FRAME_LEN, "pause at {a}");
+                } else {
+                    assert!(now.len() < a / FRAME_LEN, "pause at {a}");
+                }
                 assert_eq!([now, later].concat(), whole, "pause at {a}");
             }
+            pause_anywhere(&wire);
+        }
+    }
+
+    /// Every stream with the reply in it that the other tests use, paused
+    /// every way: the pauses never change what comes out.
+    #[test]
+    fn pauses_never_change_the_frames() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let mut s = good.clone();
+        s[12] = b'S';
+        let mut like_reply = Vec::new();
+        for data in [b"Sorry,Li".as_slice(), b"xxxxxSor", b"ry,Limit"] {
+            like_reply.extend(hex("88 1c ff 00 09"));
+            like_reply.extend_from_slice(data);
+        }
+        for wire in [
+            LIMITED.to_vec(),
+            [good.clone(), LIMITED.to_vec()].concat(),
+            [good.clone(), s.clone(), LIMITED.to_vec()].concat(),
+            [good.clone(), s.clone(), good.clone()].concat(),
+            [good.repeat(2), hex("88 1c ff 00 09"), LIMITED.to_vec()].concat(),
+            [hex("88 1c ff"), LIMITED.to_vec()].concat(),
+            like_reply.clone(),
+            [like_reply, LIMITED.to_vec()].concat(),
+        ] {
+            pause_anywhere(&wire);
         }
     }
 

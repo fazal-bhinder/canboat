@@ -51,11 +51,18 @@ pub(crate) trait Link: Send + 'static {
     /// Add the frames `bytes` complete to `frames`.
     fn decode(decoder: &mut Self::Decoder, bytes: &[u8], frames: &mut Vec<CanFrame>);
 
-    /// The adapter has gone quiet (a read timed out), or the stream ended:
-    /// add the frames the decoder still holds back, waiting on bytes that
-    /// have not come, to `frames`. Nothing by default.
+    /// The adapter has gone quiet (a read timed out): add the frames the
+    /// decoder still holds back, waiting on bytes that have not come, to
+    /// `frames`. Nothing by default.
     fn idle(decoder: &mut Self::Decoder, frames: &mut Vec<CanFrame>) {
         let _ = (decoder, frames);
+    }
+
+    /// The stream ended: add the frames the decoder still holds back, with
+    /// no more bytes to wait for. The same as [`idle`](Self::idle) by
+    /// default.
+    fn end(decoder: &mut Self::Decoder, frames: &mut Vec<CanFrame>) {
+        Self::idle(decoder, frames)
     }
 
     /// Why the decoder has given up on the stream, if it has: a gateway that
@@ -192,10 +199,17 @@ fn read_frames<L: Link>(
         L::idle(decoder, &mut frames);
         frames.is_empty() || input.send(Input::Rx(frames, now_ms())).is_ok()
     };
+    let end = |decoder: &mut L::Decoder| {
+        let mut frames = Vec::new();
+        L::end(decoder, &mut frames);
+        if !frames.is_empty() {
+            let _ = input.send(Input::Rx(frames, now_ms()));
+        }
+    };
     while !stop.load(Ordering::Relaxed) {
         let n = match reader.read(&mut buf) {
             Ok(0) => {
-                idle(&mut decoder);
+                end(&mut decoder);
                 let _ = input.send(Input::Gone(io::ErrorKind::UnexpectedEof.into()));
                 return;
             }
@@ -213,7 +227,7 @@ fn read_frames<L: Link>(
                 continue;
             }
             Err(e) => {
-                idle(&mut decoder);
+                end(&mut decoder);
                 let _ = input.send(Input::Gone(e));
                 return;
             }

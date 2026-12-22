@@ -46,9 +46,10 @@ impl<C: RawCodec + Send + 'static> DeviceDecoder<CanFrame> for Decoder<C> {
         self.deliver(events);
     }
 
-    /// So does the end of the stream.
+    /// So does the end of the stream, with nothing more to wait for.
     fn finish(&mut self, events: &mut Vec<DeviceEvent<CanFrame>>) {
-        self.tick(events);
+        lock(&self.codec).end(&mut self.events);
+        self.deliver(events);
     }
 
     fn ended(&self) -> Option<String> {
