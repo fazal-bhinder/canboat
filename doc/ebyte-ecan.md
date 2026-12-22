@@ -35,8 +35,11 @@ accept connections, whether the W01 is an access point or has joined a
 network. Connect canboat over Wi-Fi.
 
 Expect Wi-Fi latency and bursts: in the lab, with a weak signal, about half
-the pings were lost and the first connection attempt often failed. canboat
-reconnects by itself, but a W01 should be placed where its signal is good.
+the pings were lost and the first connection attempt often failed. `canboat
+interface` does not retry: when it cannot connect, or the connection drops, it
+exits with an error. Run it under a service manager that restarts it (systemd's
+`Restart=on-failure`, for one), or use `canboat server`, which reconnects to its
+device by itself. Either way, place a W01 where its signal is good.
 
 ## Wiring
 
@@ -165,7 +168,7 @@ reboots. Run it on a computer on the same network as the gateway.
 ```python
 import socket, struct, sys
 
-GATEWAY = sys.argv[1]  # its address, e.g. 192.168.4.101
+GATEWAY = socket.gethostbyname(sys.argv[1])  # its address, e.g. 192.168.4.101
 
 def crc(data):
     c = 0xFFFF
@@ -183,11 +186,15 @@ s.settimeout(3)
 def ask(packet, answer):
     s.sendto(packet, (GATEWAY, 1901))
     while True:
-        reply, _ = s.recvfrom(2048)
-        if reply.startswith(answer):
+        # Only the gateway's own answer: other EByte devices on the network
+        # may answer too.
+        reply, sender = s.recvfrom(2048)
+        if sender[0] == GATEWAY and reply.startswith(answer):
             return reply
 
 mac = ask(b"www.cdebyte.comwww.cdebyte.com", b"\xfd\x06")[2:8]
+if len(mac) != 6:
+    sys.exit("the discovery reply is too short to hold the gateway's MAC")
 
 def read(page):
     p = struct.pack(">H", page)

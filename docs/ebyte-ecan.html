@@ -53,7 +53,7 @@ nav { font-size: .9em; margin-bottom: 1rem; }
 <p>Leaving a W01 as an access point with its default password lets anyone in range send onto your NMEA 2000 bus. Join it to your own Wi-Fi network instead (below), which turns its own network off.</p>
 <h2 id="the-w01-passes-can-data-over-wi-fi-only">The W01 passes CAN data over Wi-Fi only</h2>
 <p>The W01's Ethernet port is for configuration. Over the cable it answers ping and the UDP configuration protocol, but its TCP ports 8881 and 8882 do not accept connections, whether the W01 is an access point or has joined a network. Connect canboat over Wi-Fi.</p>
-<p>Expect Wi-Fi latency and bursts: in the lab, with a weak signal, about half the pings were lost and the first connection attempt often failed. canboat reconnects by itself, but a W01 should be placed where its signal is good.</p>
+<p>Expect Wi-Fi latency and bursts: in the lab, with a weak signal, about half the pings were lost and the first connection attempt often failed. <code>canboat interface</code> does not retry: when it cannot connect, or the connection drops, it exits with an error. Run it under a service manager that restarts it (systemd's <code>Restart=on-failure</code>, for one), or use <code>canboat server</code>, which reconnects to its device by itself. Either way, place a W01 where its signal is good.</p>
 <h2 id="wiring">Wiring</h2>
 <p>NMEA 2000 colours: <strong>white is CAN_H, blue is CAN_L</strong>, plus shield or ground. The gateway's screw terminals are marked H and L.</p>
 <p>A gateway that receives nothing at all from a busy bus is wired or set up wrong, and must not be used to send: its frames can put the other nodes on the bus off. So:</p>
@@ -151,7 +151,7 @@ nav { font-size: .9em; margin-bottom: 1rem; }
 <p>This reads a page, sets 250 kbit/s on both CAN pages, checks the result and reboots. Run it on a computer on the same network as the gateway.</p>
 <pre><code class="language-python">import socket, struct, sys
 
-GATEWAY = sys.argv[1]  # its address, e.g. 192.168.4.101
+GATEWAY = socket.gethostbyname(sys.argv[1])  # its address, e.g. 192.168.4.101
 
 def crc(data):
     c = 0xFFFF
@@ -169,11 +169,15 @@ s.settimeout(3)
 def ask(packet, answer):
     s.sendto(packet, (GATEWAY, 1901))
     while True:
-        reply, _ = s.recvfrom(2048)
-        if reply.startswith(answer):
+        # Only the gateway&#x27;s own answer: other EByte devices on the network
+        # may answer too.
+        reply, sender = s.recvfrom(2048)
+        if sender[0] == GATEWAY and reply.startswith(answer):
             return reply
 
 mac = ask(b&quot;www.cdebyte.comwww.cdebyte.com&quot;, b&quot;\xfd\x06&quot;)[2:8]
+if len(mac) != 6:
+    sys.exit(&quot;the discovery reply is too short to hold the gateway&#x27;s MAC&quot;)
 
 def read(page):
     p = struct.pack(&quot;&gt;H&quot;, page)
