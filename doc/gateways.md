@@ -208,13 +208,18 @@ forwards a channel to `vcan0`. canboat opens either with `--kind socketcan`.
 
 These gateways put a CAN bus on Ethernet (E01, E01S) or WiFi (W01, W01S), and
 canboat is the node on them too: `canboat interface --kind ebyte
-tcp://192.168.4.101`. Set the gateway up first with EByte's own tool:
+tcp://192.168.4.101`. Set the gateway up first, with EByte's Windows tool or
+without it: [EByte ECAN gateways](ebyte-ecan.md) has the wiring, the settings
+and the configuration protocol.
 
 - **Bit rate: 250 kbit/s.** They are *not* shipped set to NMEA 2000's rate: an
   E01 comes at 1000 kbit/s, a W01 at 100. At the wrong rate nothing is
   received. canboat does not set or read the gateway's rate; `--bitrate` only
   tells canboat what the bus runs at.
-- **Mode: TCP Server** on the CAN port, 8881 for CAN1. canboat is the client.
+- **Mode: TCP Server** on the CAN port, 8881 for CAN1, as shipped. canboat is
+  the client.
+- A W01 passes CAN data over **Wi-Fi only**; its Ethernet port is for
+  configuration.
 - When its TCP client slots are all taken the gateway answers `Sorry,Limited`,
   which canboat reports; disconnect another client.
 
