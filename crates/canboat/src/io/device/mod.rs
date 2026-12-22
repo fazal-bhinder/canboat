@@ -104,6 +104,11 @@ pub trait DeviceDecoder<F = RawFrame>: Send + 'static {
     /// line too. Nothing by default.
     fn tick(&mut self, _events: &mut Vec<DeviceEvent<F>>) {}
 
+    /// Called once when the stream ends or fails, before the reader stops:
+    /// the frames still held back for bytes that will not come now. Nothing
+    /// by default.
+    fn finish(&mut self, _events: &mut Vec<DeviceEvent<F>>) {}
+
     /// Why the device will send nothing more on this connection, once what
     /// it sent says so (an EByte gateway with no free client slot). The
     /// reader stops there and [`DeviceHandle::lost`] gives this reason, so
@@ -707,6 +712,8 @@ fn reader_thread<F, D: DeviceDecoder<F>>(
     loop {
         match reader.read(&mut buf) {
             Ok(0) => {
+                decoder.finish(&mut events);
+                deliver(&mut events);
                 lost.set("the device ended the connection");
                 return;
             }
@@ -728,6 +735,8 @@ fn reader_thread<F, D: DeviceDecoder<F>>(
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => {
+                decoder.finish(&mut events);
+                deliver(&mut events);
                 let why = format!("device read error: {e}");
                 log::error!("{why}");
                 lost.set(&why);

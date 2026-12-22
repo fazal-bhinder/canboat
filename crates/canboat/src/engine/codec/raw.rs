@@ -84,6 +84,14 @@ pub trait RawCodec {
     /// are pushed onto `events`.
     fn receive(&mut self, bytes: &[u8], events: &mut Vec<Event>);
 
+    /// The gateway has gone quiet (a read timed out with nothing), or the
+    /// stream ended: push the frames held back, waiting on bytes that have
+    /// not come, onto `events`. An EByte record waits to see the start of
+    /// the next; most codecs hold nothing back. Nothing by default.
+    fn idle(&mut self, events: &mut Vec<Event>) {
+        let _ = events;
+    }
+
     /// Encode `frame` for the gateway.
     fn send(&mut self, frame: &CanFrame) -> Result<Vec<u8>, Refused>;
 
@@ -119,6 +127,10 @@ impl<C: RawCodec + ?Sized> RawCodec for Box<C> {
 
     fn receive(&mut self, bytes: &[u8], events: &mut Vec<Event>) {
         (**self).receive(bytes, events)
+    }
+
+    fn idle(&mut self, events: &mut Vec<Event>) {
+        (**self).idle(events)
     }
 
     fn send(&mut self, frame: &CanFrame) -> Result<Vec<u8>, Refused> {
@@ -355,6 +367,10 @@ impl RawCodec for Ebyte {
             sends: true,
             standard_frames: true,
         }
+    }
+
+    fn idle(&mut self, events: &mut Vec<Event>) {
+        self.records.flush(|f| events.push(Event::Frame(f)));
     }
 
     fn receive(&mut self, bytes: &[u8], events: &mut Vec<Event>) {

@@ -20,7 +20,15 @@
 //! across TCP segments and several may arrive together; until two records are
 //! found in a row, a record only counts once the start of the next one is seen
 //! to be plausible too (or the stream ends), so how the reads split the stream
-//! never changes what comes out.
+//! never changes what comes out. Data bytes of zeros line up as empty standard
+//! frames (an identifier of 0, or of the next record's first byte) as well as
+//! the real records do, so while not in line a standard record gives way to an
+//! extended one that starts inside it: NMEA 2000 and J1939 only use extended
+//! frames, and a standard one still counts when nothing else lines up.
+//!
+//! A live reader calls [`Records::flush`] when the gateway goes quiet, so a
+//! record still waiting on what follows it comes out then rather than with the
+//! next frame on the bus.
 //!
 //! When the gateway has more TCP clients than it allows it drops the connection
 //! and answers with the 13 ASCII bytes `Sorry,Limited`, which is reported as an
@@ -99,6 +107,29 @@ fn record(r: &[u8; FRAME_LEN]) -> Option<Record> {
 /// Bytes of the next record that [`plausible`] looks at.
 const LOOK_AHEAD: usize = 3;
 
+/// Whether the record at the start of `r` is a standard frame's: one that
+/// data bytes of zeros look like.
+fn standard(r: &[u8]) -> bool {
+    r[0] & 0x80 == 0
+}
+
+/// Bytes from the start of a [`standard`] record that decide whether an
+/// extended one starts inside it: the last such start, its record and the
+/// start of the one after that.
+const INSIDE_WINDOW: usize = 2 * FRAME_LEN - 1 + LOOK_AHEAD;
+
+/// Whether an extended record whose next record is [`plausible`] starts
+/// inside the record at the start of `d`.
+fn extended_inside(d: &[u8]) -> bool {
+    (1..FRAME_LEN).any(|k| {
+        let Some(r) = d.get(k..k + FRAME_LEN) else {
+            return false;
+        };
+        let next = &d[k + FRAME_LEN..d.len().min(k + FRAME_LEN + LOOK_AHEAD)];
+        !standard(r) && record(r.try_into().expect("13 bytes")).is_some() && plausible(next)
+    })
+}
+
 /// Whether `b`, however few bytes of it there are, can start a record.
 fn plausible(b: &[u8]) -> bool {
     let Some((&info, id)) = b.split_first() else {
@@ -129,7 +160,8 @@ fn limited_start(b: &[u8]) -> usize {
 /// Whatever the reads, the same stream gives the same frames: a record is
 /// only decided once the bytes that decide it are there, so bytes that may
 /// still turn out to be the start of [`LIMITED`], or the start of the next
-/// record that a record not yet in line needs, wait for the next read.
+/// record that a record not yet in line needs, wait for the next read, or
+/// for [`flush`](Self::flush) when no read comes.
 #[derive(Debug, Default)]
 pub struct Records {
     /// Bytes not decided yet.
@@ -151,7 +183,23 @@ impl Records {
             return;
         }
         self.buf.extend_from_slice(bytes);
-        self.decode(false, each);
+        self.decode(Until::More, each);
+    }
+
+    /// The gateway has gone quiet: call `each` for the whole records that
+    /// wait on bytes that may follow, as if the stream ended here, but keep
+    /// the start of a record cut short for the next read. A live reader
+    /// calls this when a read times out, so the last frame before a pause
+    /// is not held until the next one arrives.
+    ///
+    /// Unlike the reads, a pause decides: a record not yet in line, or one
+    /// ending in what may be the start of [`LIMITED`], counts as it stands.
+    /// The gateway sends whole records, so a pause falls between them.
+    pub fn flush(&mut self, each: impl FnMut(CanFrame)) {
+        if self.saturated {
+            return;
+        }
+        self.decode(Until::Pause, each);
     }
 
     /// The stream has ended: call `each` for the records still waiting on
@@ -160,10 +208,10 @@ impl Records {
         if self.saturated {
             return;
         }
-        self.decode(true, each);
+        self.decode(Until::End, each);
     }
 
-    fn decode(&mut self, ended: bool, mut each: impl FnMut(CanFrame)) {
+    fn decode(&mut self, until: Until, mut each: impl FnMut(CanFrame)) {
         // The reply ends the records where it starts, even inside one cut
         // short; bytes that may be its start are no record's yet.
         let reply = self.buf.windows(LIMITED.len()).position(|w| w == LIMITED);
@@ -172,7 +220,7 @@ impl Records {
                 self.saturated = true;
                 (at, true)
             }
-            None if ended => (self.buf.len(), true),
+            None if until != Until::More => (self.buf.len(), true),
             None => (self.buf.len() - limited_start(&self.buf), false),
         };
         let data = &self.buf[..end];
@@ -188,6 +236,11 @@ impl Records {
             let found = match record(r) {
                 Some(found) if self.aligned => Some(found),
                 Some(_) if next.len() < LOOK_AHEAD && !last => break,
+                // Data zeros look like empty standard records. Not in line,
+                // an extended record that starts inside one wins, which
+                // needs the bytes that may hold it.
+                Some(_) if standard(r) && data.len() - at < INSIDE_WINDOW && !last => break,
+                Some(_) if standard(r) && extended_inside(&data[at..]) => None,
                 Some(found) => plausible(next).then_some(found),
                 None => None,
             };
@@ -203,12 +256,23 @@ impl Records {
                 each(frame);
             }
         }
-        if last {
+        if self.saturated || (last && until != Until::Pause) {
             self.buf.clear();
         } else {
             self.buf.drain(..at);
         }
     }
+}
+
+/// How far [`Records::decode`] may decide.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Until {
+    /// More bytes will come: wait for those that decide.
+    More,
+    /// The gateway paused: decide the whole records, keep a cut one.
+    Pause,
+    /// The stream ended.
+    End,
 }
 
 #[cfg(test)]
@@ -492,6 +556,12 @@ mod tests {
             [vec![0xaa, 0x55, 0x00], good.clone(), short].concat(),
             [lost, good.clone(), good.clone()].concat(),
             [vec![0; 8], good.repeat(2)].concat(),
+            [
+                vec![0; 8],
+                hex("88 1c ff 00 09 00 00 00 00 00 00 00 00").repeat(2),
+            ]
+            .concat(),
+            [vec![0; FRAME_LEN], good.clone()].concat(),
             [good.clone(), LIMITED.to_vec(), good.clone()].concat(),
             [hex("88 1c ff"), LIMITED.to_vec()].concat(),
             LIMITED.to_vec(),
@@ -499,6 +569,114 @@ mod tests {
         for wire in streams {
             split_anywhere(&wire);
         }
+    }
+
+    /// Eight zeros, then two records whose data is zero too: the records
+    /// at 8 and 21, not two empty id-0 frames at 0 and 13, though both
+    /// line up. However the reads split it.
+    #[test]
+    fn zeros_before_records_of_zeros_do_not_take_their_place() {
+        let zero = hex("88 1c ff 00 09 00 00 00 00 00 00 00 00");
+        let wire = [vec![0; 8], zero.repeat(2)].concat();
+        assert_eq!(wire.len(), 34);
+        let (got, _) = split_anywhere(&wire);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().all(|f| f.id == 0x1cff0009 && f.extended));
+    }
+
+    /// Standard frames are still frames when nothing extended lines up
+    /// inside them: empty id-0 ones on their own, and standard ones in front
+    /// of an extended record.
+    #[test]
+    fn empty_id_zero_frames_still_come_out() {
+        let empty = vec![0; FRAME_LEN];
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let (got, _) = split_anywhere(&empty.repeat(2));
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got.iter()
+                .all(|f| f.id == 0 && !f.extended && f.data.is_empty())
+        );
+
+        let (got, _) = split_anywhere(&[empty, good.clone()].concat());
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0].id, got[1].id), (0, 0x1cff0009));
+
+        let short = hex("02 00 00 01 23 11 22 00 00 00 00 00 00");
+        let (got, _) = split_anywhere(&[short, good].concat());
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!((got[0].id, got[1].id), (0x123, 0x1cff0009));
+    }
+
+    /// The reads, then a pause, then the end: what [`Records::flush`] gives
+    /// at the pause, and what comes after.
+    fn paused(before: &[u8], after: &[u8]) -> (Vec<CanFrame>, Vec<CanFrame>) {
+        let mut records = Records::default();
+        let mut at_pause = Vec::new();
+        records.push(before, |f| at_pause.push(f));
+        records.flush(|f| at_pause.push(f));
+        let mut rest = Vec::new();
+        records.push(after, |f| rest.push(f));
+        records.finish(|f| rest.push(f));
+        (at_pause, rest)
+    }
+
+    /// On a quiet bus the frame before the pause comes out at the pause,
+    /// not with the next frame: the first one of a connection, and one that
+    /// ends in an `S` (which may start the reply).
+    #[test]
+    fn a_pause_lets_the_last_frame_out() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let (now, later) = paused(&good, &[]);
+        assert_eq!((now.len(), later.len()), (1, 0));
+
+        let mut s = good.clone();
+        s[12] = b'S';
+        let wire = [good.clone(), s.clone()].concat();
+        let mut records = Records::default();
+        let mut got = Vec::new();
+        records.push(&wire, |f| got.push(f));
+        assert_eq!(got.len(), 1, "the S waits for the next read");
+        records.flush(|f| got.push(f));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].data[7], b'S');
+    }
+
+    /// A pause inside a record keeps the part that came, and the rest of
+    /// the stream comes out as without the pause: for every pause in a
+    /// stream of records.
+    #[test]
+    fn a_pause_anywhere_in_records_changes_nothing() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let short = hex("02 00 00 01 23 11 22 00 00 00 00 00 00");
+        let mut s = good.clone();
+        s[12] = b'S';
+        for wire in [
+            good.repeat(3),
+            [good.clone(), short.clone(), s.clone(), good.clone()].concat(),
+            [short, s].concat(),
+        ] {
+            let whole = frames(&wire);
+            for a in 0..=wire.len() {
+                let (now, later) = paused(&wire[..a], &wire[a..]);
+                assert_eq!(now.len(), a / FRAME_LEN, "pause at {a}");
+                assert_eq!([now, later].concat(), whole, "pause at {a}");
+            }
+        }
+    }
+
+    /// The reply split by a pause is still the reply.
+    #[test]
+    fn the_reply_split_by_a_pause_is_still_found() {
+        for split in 0..=LIMITED.len() {
+            let (now, later) = paused(&LIMITED[..split], &LIMITED[split..]);
+            assert!(now.is_empty() && later.is_empty());
+        }
+        let mut records = Records::default();
+        records.push(&LIMITED[..5], |_| panic!());
+        records.flush(|_| panic!());
+        records.push(&LIMITED[5..], |_| panic!());
+        assert!(records.saturated);
     }
 
     #[test]

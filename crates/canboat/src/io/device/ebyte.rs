@@ -52,6 +52,12 @@ impl Link for Ebyte {
         }
     }
 
+    /// A quiet gateway lets out the record that waits to see what follows
+    /// it, so the last frame before a pause is not held until the next.
+    fn idle(decoder: &mut Records, frames: &mut Vec<CanFrame>) {
+        decoder.flush(|f| frames.push(f));
+    }
+
     fn encode(frames: &[CanFrame], out: &mut Vec<u8>) {
         for f in frames {
             encode_frame(f, out);
@@ -86,6 +92,21 @@ mod tests {
         Ebyte::decode(&mut decoder, &record.repeat(2), &mut frames);
         assert_eq!(frames.len(), 2);
         assert_eq!((frames[0].id, frames[0].extended), (0x1cff0009, true));
+    }
+
+    /// A lone record waits to see what follows it, until the gateway
+    /// goes quiet.
+    #[test]
+    fn a_quiet_gateway_lets_the_last_record_out() {
+        let mut decoder = Records::default();
+        let mut frames = Vec::new();
+        let record = [
+            0x88, 0x1c, 0xff, 0x00, 0x09, 0x3f, 0x9f, 0xdc, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        Ebyte::decode(&mut decoder, &record, &mut frames);
+        assert!(frames.is_empty());
+        Ebyte::idle(&mut decoder, &mut frames);
+        assert_eq!(frames.len(), 1);
     }
 
     #[test]
