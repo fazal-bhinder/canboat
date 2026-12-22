@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Sections can be: Added Changed Deprecated Removed Fixed Security.
 
+## [10.1.1](https://github.com/canboat/canboat/compare/v10.1.0...v10.1.1) (2026-12-22)
+
+
+### Changed
+
+* **device:** set the login password without returning the Device ([#1275](https://github.com/canboat/canboat/issues/1275)) ([b276b60](https://github.com/canboat/canboat/commit/b276b6057221781977bdde31d28aaf209151adf1))
+
 ## [10.1.0](https://github.com/canboat/canboat/compare/v10.0.0...v10.1.0) (2026-12-20)
 
 
