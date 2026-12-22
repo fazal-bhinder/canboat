@@ -41,6 +41,10 @@ impl<C: RawCodec + Send + 'static> DeviceDecoder<CanFrame> for Decoder<C> {
             Event::Error(e) => DeviceEvent::Error(e),
         }));
     }
+
+    fn ended(&self) -> Option<String> {
+        lock(&self.codec).ended()
+    }
 }
 
 /// The writer thread's view of a shared [`RawCodec`].
@@ -344,6 +348,29 @@ mod tests {
             .map(|(_, b)| b.clone())
             .collect();
         assert_eq!(written, [want]);
+    }
+
+    /// An EByte gateway with no free client slot answers instead of
+    /// passing frames on: the frames before the answer still come out, and
+    /// the handle says why the session ended rather than only that the
+    /// connection closed.
+    #[test]
+    fn a_full_ebyte_gateway_is_lost_with_its_reason() {
+        use crate::engine::codec::ebyte::{LIMITED, SATURATED};
+        let record = [
+            0x88, 0x1c, 0xff, 0x00, 0x09, 0x3f, 0x9f, 0xdc, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        let mut wire = record.repeat(2);
+        wire.extend_from_slice(LIMITED);
+        let handle = run(
+            crate::engine::codec::raw::Ebyte::new(250_000),
+            Box::new(Once(Some(wire))),
+            Box::new(io::sink()),
+        );
+        let (failure, lost) = (handle.failure(), handle.lost());
+        assert_eq!(handle.frames_rx.iter().count(), 2);
+        assert_eq!(lost.get(), Some(SATURATED));
+        assert_eq!(failure.get(), None);
     }
 
     #[test]

@@ -103,6 +103,15 @@ pub trait DeviceDecoder<F = RawFrame>: Send + 'static {
     /// does every 250 ms), so a decoder's own deadlines advance on a quiet
     /// line too. Nothing by default.
     fn tick(&mut self, _events: &mut Vec<DeviceEvent<F>>) {}
+
+    /// Why the device will send nothing more on this connection, once what
+    /// it sent says so (an EByte gateway with no free client slot). The
+    /// reader stops there and [`DeviceHandle::lost`] gives this reason, so
+    /// a supervisor reconnects as after any other lost connection. `None`
+    /// by default.
+    fn ended(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Encoder half: turns app-side [`RawFrame`]s into device bytes, plus
@@ -704,6 +713,10 @@ fn reader_thread<F, D: DeviceDecoder<F>>(
             Ok(n) => {
                 decoder.decode(&buf[..n], &mut events);
                 if !deliver(&mut events) {
+                    return;
+                }
+                if let Some(why) = decoder.ended() {
+                    lost.set(&why);
                     return;
                 }
             }

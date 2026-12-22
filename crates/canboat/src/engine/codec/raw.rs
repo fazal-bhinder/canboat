@@ -98,6 +98,13 @@ pub trait RawCodec {
     fn close(&mut self) -> Vec<u8> {
         Vec::new()
     }
+
+    /// Why the gateway will send no more frames on this connection, once
+    /// what it sent says so: an EByte gateway that answered it has no free
+    /// client slot. `None` for most, and until then.
+    fn ended(&self) -> Option<String> {
+        None
+    }
 }
 
 /// A boxed codec, for a gateway chosen at run time.
@@ -124,6 +131,10 @@ impl<C: RawCodec + ?Sized> RawCodec for Box<C> {
 
     fn close(&mut self) -> Vec<u8> {
         (**self).close()
+    }
+
+    fn ended(&self) -> Option<String> {
+        (**self).ended()
     }
 }
 
@@ -368,6 +379,10 @@ impl RawCodec for Ebyte {
 
     fn write_gap(&self) -> Duration {
         usb_can_a::write_gap(self.bitrate)
+    }
+
+    fn ended(&self) -> Option<String> {
+        self.records.saturated.then(|| ebyte::SATURATED.into())
     }
 }
 
