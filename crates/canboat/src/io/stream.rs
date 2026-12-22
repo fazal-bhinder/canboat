@@ -817,13 +817,9 @@ impl<R: Read> FrameReader for EbyteReader<R> {
                 return Err(io::Error::other(crate::engine::codec::ebyte::SATURATED));
             }
             let n = self.inner.read(&mut self.buf[..])?;
-            if n == 0 {
-                self.eof = true;
-                continue;
-            }
             let (protocol, reassembler) = (self.protocol, &mut self.reassembler);
             let mut events = Vec::new();
-            self.records.push(&self.buf[..n], |f| {
+            let each = |f: raw_can::CanFrame| {
                 raw_can::receive(
                     protocol,
                     reassembler,
@@ -833,7 +829,15 @@ impl<R: Read> FrameReader for EbyteReader<R> {
                     None,
                     &mut events,
                 )
-            });
+            };
+            if n == 0 {
+                // The end of the capture decides the records still
+                // waiting to see what follows them.
+                self.eof = true;
+                self.records.finish(each);
+            } else {
+                self.records.push(&self.buf[..n], each);
+            }
             for event in events {
                 match event {
                     Event::Frame(f) => self.queue.push_back(f),

@@ -79,14 +79,12 @@ mod tests {
     fn a_decoded_record_reaches_the_node() {
         let mut decoder = Records::default();
         let mut frames = Vec::new();
-        Ebyte::decode(
-            &mut decoder,
-            &[
-                0x88, 0x1c, 0xff, 0x00, 0x09, 0x3f, 0x9f, 0xdc, 0xff, 0xff, 0xff, 0xff, 0xff,
-            ],
-            &mut frames,
-        );
-        assert_eq!(frames.len(), 1);
+        let record = [
+            0x88, 0x1c, 0xff, 0x00, 0x09, 0x3f, 0x9f, 0xdc, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ];
+        // The first record counts once the next is seen to start.
+        Ebyte::decode(&mut decoder, &record.repeat(2), &mut frames);
+        assert_eq!(frames.len(), 2);
         assert_eq!((frames[0].id, frames[0].extended), (0x1cff0009, true));
     }
 

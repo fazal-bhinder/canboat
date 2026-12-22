@@ -791,14 +791,18 @@ mod tests {
         let mut codec = Ebyte::new(250_000);
         assert!(codec.open().is_empty());
         assert_eq!(codec.write_gap(), Duration::from_micros(700));
-        for f in [
+        let frames = [
             ext(MASTERBUS_ID, &[0; 8]),
             CanFrame::standard(0x7e6, &[9]).unwrap(),
-        ] {
-            let wire = codec.send(&f).unwrap();
-            assert_eq!(wire.len(), ebyte::FRAME_LEN);
-            assert_eq!(receive(&mut codec, &wire), [f]);
+        ];
+        let mut wire = Vec::new();
+        for f in &frames {
+            let record = codec.send(f).unwrap();
+            assert_eq!(record.len(), ebyte::FRAME_LEN);
+            wire.extend(record);
         }
+        // The first record is in line once the second is seen to start.
+        assert_eq!(receive(&mut codec, &wire), frames);
     }
 
     #[test]

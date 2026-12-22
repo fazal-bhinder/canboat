@@ -17,7 +17,10 @@
 //! its shape: the reserved bits must be zero, the length at most eight and the
 //! identifier no wider than the kind allows. A record that fails those checks is
 //! skipped one byte at a time until the next one lines up. Records may be split
-//! across TCP segments and several may arrive together.
+//! across TCP segments and several may arrive together; until two records are
+//! found in a row, a record only counts once the start of the next one is seen
+//! to be plausible too (or the stream ends), so how the reads split the stream
+//! never changes what comes out.
 //!
 //! When the gateway has more TCP clients than it allows it drops the connection
 //! and answers with the 13 ASCII bytes `Sorry,Limited`, which is reported as an
@@ -93,6 +96,9 @@ fn record(r: &[u8; FRAME_LEN]) -> Option<Record> {
     }))
 }
 
+/// Bytes of the next record that [`plausible`] looks at.
+const LOOK_AHEAD: usize = 3;
+
 /// Whether `b`, however few bytes of it there are, can start a record.
 fn plausible(b: &[u8]) -> bool {
     let Some((&info, id)) = b.split_first() else {
@@ -107,17 +113,32 @@ fn plausible(b: &[u8]) -> bool {
     info & 0x30 == 0 && info & 0x0f <= 8 && id.iter().zip(max).all(|(&b, max)| b <= max)
 }
 
+/// How many bytes at the end of `b` are the start of [`LIMITED`], which
+/// the next read may complete. Its first byte occurs nowhere else in it,
+/// so only the last such byte can start it.
+fn limited_start(b: &[u8]) -> usize {
+    let tail = &b[b.len().saturating_sub(LIMITED.len() - 1)..];
+    match tail.iter().rposition(|&c| c == LIMITED[0]) {
+        Some(i) if LIMITED.starts_with(&tail[i..]) => tail.len() - i,
+        _ => 0,
+    }
+}
+
 /// The records in a byte stream that may split them, or lose a byte.
+///
+/// Whatever the reads, the same stream gives the same frames: a record is
+/// only decided once the bytes that decide it are there, so bytes that may
+/// still turn out to be the start of [`LIMITED`], or the start of the next
+/// record that a record not yet in line needs, wait for the next read.
 #[derive(Debug, Default)]
 pub struct Records {
+    /// Bytes not decided yet.
     buf: Vec<u8>,
     /// Whether the last record was followed by another, so that the next one
     /// starts where that ended.
     aligned: bool,
     /// Bytes skipped to find the next record.
     pub skipped: u64,
-    /// How much of [`LIMITED`] the bytes so far end with.
-    matched: usize,
     /// Set when the gateway answered that it is out of TCP client slots.
     /// Nothing after that is read.
     pub saturated: bool,
@@ -125,61 +146,68 @@ pub struct Records {
 
 impl Records {
     /// Call `each` for every data record `bytes` completes.
-    pub fn push(&mut self, bytes: &[u8], mut each: impl FnMut(CanFrame)) {
+    pub fn push(&mut self, bytes: &[u8], each: impl FnMut(CanFrame)) {
         if self.saturated {
             return;
         }
-        let end = self.find_limited(bytes);
-        self.buf.extend_from_slice(&bytes[..end]);
+        self.buf.extend_from_slice(bytes);
+        self.decode(false, each);
+    }
+
+    /// The stream has ended: call `each` for the records still waiting on
+    /// bytes that will not come. A capture of a single record is one.
+    pub fn finish(&mut self, each: impl FnMut(CanFrame)) {
         if self.saturated {
-            // Its first bytes may have gone into a record cut short before it.
-            let before = self.buf.len().saturating_sub(LIMITED.len());
-            self.buf.truncate(before);
+            return;
         }
+        self.decode(true, each);
+    }
+
+    fn decode(&mut self, ended: bool, mut each: impl FnMut(CanFrame)) {
+        // The reply ends the records where it starts, even inside one cut
+        // short; bytes that may be its start are no record's yet.
+        let reply = self.buf.windows(LIMITED.len()).position(|w| w == LIMITED);
+        let (end, last) = match reply {
+            Some(at) => {
+                self.saturated = true;
+                (at, true)
+            }
+            None if ended => (self.buf.len(), true),
+            None => (self.buf.len() - limited_start(&self.buf), false),
+        };
+        let data = &self.buf[..end];
         let mut at = 0;
-        while self.buf.len() - at >= FRAME_LEN {
-            let (r, next) = self.buf[at..].split_at(FRAME_LEN);
+        while data.len() - at >= FRAME_LEN {
+            let (r, rest) = data[at..].split_at(FRAME_LEN);
             let r: &[u8; FRAME_LEN] = r.try_into().expect("13 bytes");
+            let next = &rest[..rest.len().min(LOOK_AHEAD)];
             // With no sync word, data bytes can look like a record (eight
             // zeros do). Until two records are found in a row, one counts
-            // only when what is there of the next can be a record too.
-            let found = record(r).filter(|_| self.aligned || plausible(next));
+            // only when the start of the next can be a record too, so it
+            // waits for that unless nothing more will come.
+            let found = match record(r) {
+                Some(found) if self.aligned => Some(found),
+                Some(_) if next.len() < LOOK_AHEAD && !last => break,
+                Some(found) => plausible(next).then_some(found),
+                None => None,
+            };
             let Some(found) = found else {
                 self.aligned = false;
                 self.skipped += 1;
                 at += 1;
                 continue;
             };
-            self.aligned |= !next.is_empty();
+            self.aligned = true;
             at += FRAME_LEN;
             if let Record::Data(frame) = found {
                 each(frame);
             }
         }
-        self.buf.drain(..at);
-        if self.saturated {
+        if last {
             self.buf.clear();
+        } else {
+            self.buf.drain(..at);
         }
-    }
-
-    /// Look for [`LIMITED`], which may be split across reads, and set
-    /// `saturated` when `bytes` complete it. Returns how many of `bytes`
-    /// there are up to its end, or all of them.
-    fn find_limited(&mut self, bytes: &[u8]) -> usize {
-        for (i, &b) in bytes.iter().enumerate() {
-            // Its first byte occurs nowhere else in it, so a mismatch can
-            // only start it afresh.
-            self.matched = if b == LIMITED[self.matched] {
-                self.matched + 1
-            } else {
-                usize::from(b == LIMITED[0])
-            };
-            if self.matched == LIMITED.len() {
-                self.saturated = true;
-                return i + 1;
-            }
-        }
-        bytes.len()
     }
 }
 
@@ -194,9 +222,37 @@ mod tests {
     }
 
     fn frames(wire: &[u8]) -> Vec<CanFrame> {
+        read(&[wire]).0
+    }
+
+    /// The frames and the saturation flag of `reads`, one after another,
+    /// to the end of the stream.
+    fn read(reads: &[&[u8]]) -> (Vec<CanFrame>, bool) {
+        let mut records = Records::default();
         let mut out = Vec::new();
-        Records::default().push(wire, |f| out.push(f));
-        out
+        for bytes in reads {
+            records.push(bytes, |f| out.push(f));
+        }
+        records.finish(|f| out.push(f));
+        (out, records.saturated)
+    }
+
+    /// `wire` gives the same frames and the same saturation however reads
+    /// split it: at every offset, at every pair of offsets, and one byte at
+    /// a time. Returns the one-read result.
+    fn split_anywhere(wire: &[u8]) -> (Vec<CanFrame>, bool) {
+        let whole = read(&[wire]);
+        for a in 0..=wire.len() {
+            let got = read(&[&wire[..a], &wire[a..]]);
+            assert_eq!(got, whole, "split at {a}");
+            for b in a..=wire.len() {
+                let got = read(&[&wire[..a], &wire[a..b], &wire[b..]]);
+                assert_eq!(got, whole, "split at {a} and {b}");
+            }
+        }
+        let bytes: Vec<&[u8]> = wire.chunks(1).collect();
+        assert_eq!(read(&bytes), whole, "one byte at a time");
+        whole
     }
 
     /// The golden record from the issue's implementation prep: a Furuno
@@ -252,6 +308,10 @@ mod tests {
         records.push(&wire[..7], |f| got.push(f));
         assert!(got.is_empty());
         records.push(&wire[7..], |f| got.push(f));
+        // Not in line yet: it waits to see the next record start, or the
+        // end of the stream.
+        assert!(got.is_empty());
+        records.finish(|f| got.push(f));
         assert_eq!(got.len(), 1);
     }
 
@@ -335,16 +395,118 @@ mod tests {
     }
 
     /// The reply behind a record that was cut short: found wherever the
-    /// reads split it, also when its first bytes completed that record.
+    /// reads split it, also when its first bytes would complete that
+    /// record, and no frame is made of them.
     #[test]
     fn the_reply_is_found_behind_a_cut_record() {
         let mut wire = hex("88 1c ff 00 09");
         wire.extend_from_slice(LIMITED);
-        for split in 0..=wire.len() {
-            let mut records = Records::default();
-            records.push(&wire[..split], |_| ());
-            records.push(&wire[split..], |_| ());
-            assert!(records.saturated, "split at {split}");
+        assert_eq!(split_anywhere(&wire), (vec![], true));
+
+        // Aligned by the records before it, the start of the reply must
+        // still not be read as the cut record's data.
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let mut wire = good.repeat(2);
+        wire.extend(hex("88 1c ff 00 09"));
+        wire.extend_from_slice(LIMITED);
+        let (got, saturated) = split_anywhere(&wire);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(saturated);
+    }
+
+    /// A record right before the reply comes out however the reads split
+    /// the two, even when only the reply's first byte follows the record.
+    #[test]
+    fn a_record_before_a_split_reply_is_kept() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let mut wire = good.clone();
+        wire.extend_from_slice(LIMITED);
+        let (got, saturated) = read(&[&wire[..FRAME_LEN + 1], &wire[FRAME_LEN + 1..]]);
+        assert_eq!(got, frames(&good));
+        assert!(saturated);
+        assert_eq!(split_anywhere(&wire), (frames(&good), true));
+    }
+
+    /// The eight zeros of a cut record, then the start of the real one, in
+    /// one read: they wait for the rest instead of becoming an empty frame
+    /// that eats the real record's header.
+    #[test]
+    fn a_record_is_not_confirmed_by_nothing_after_it() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let mut wire = vec![0; 8];
+        wire.extend(good.repeat(2));
+        let (got, _) = read(&[&wire[..13], &wire[13..]]);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().all(|f| f.id == 0x1cff0009));
+        assert_eq!(split_anywhere(&wire).0, got);
+    }
+
+    /// A lone record waits for what follows it, but the end of the stream
+    /// decides it: a capture of one record has that record.
+    #[test]
+    fn a_single_record_capture_comes_out_at_the_end() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let mut records = Records::default();
+        let mut got = Vec::new();
+        records.push(&good, |f| got.push(f));
+        assert!(got.is_empty());
+        records.finish(|f| got.push(f));
+        assert_eq!(got.len(), 1);
+        assert_eq!(split_anywhere(&good).0, got);
+    }
+
+    /// Data bytes that start like the reply but are not it are released
+    /// as data once they stop matching, and the records stay in line.
+    #[test]
+    fn data_that_starts_like_the_reply_is_still_data() {
+        let mut wire = Vec::new();
+        for data in [
+            b"Sorry,Li".as_slice(),
+            b"xxxxxSor",
+            b"ry,Limit",
+            b"S\0\0\0\0\0\0S",
+        ] {
+            wire.extend(hex("88 1c ff 00 09"));
+            wire.extend_from_slice(data);
         }
+        let (got, saturated) = split_anywhere(&wire);
+        assert!(!saturated);
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got[0].data.as_slice(), b"Sorry,Li");
+        assert_eq!(got[3].data.as_slice(), b"S\0\0\0\0\0\0S");
+    }
+
+    /// Every stream the other tests use, split every way: the reads never
+    /// change what comes out.
+    #[test]
+    fn the_reads_never_change_the_frames() {
+        let good = hex("88 1c ff 00 09 3f 9f dc ff ff ff ff ff");
+        let short = hex("02 00 00 01 23 11 22 00 00 00 00 00 00");
+        let remote = hex("c0 00 00 01 23 00 00 00 00 00 00 00 00");
+        let mut lost = good.clone();
+        lost.remove(6);
+        let streams: Vec<Vec<u8>> = vec![
+            good.clone(),
+            good.repeat(3),
+            [good.clone(), short.clone(), remote, good.clone()].concat(),
+            [vec![0xaa, 0x55, 0x00], good.clone(), short].concat(),
+            [lost, good.clone(), good.clone()].concat(),
+            [vec![0; 8], good.repeat(2)].concat(),
+            [good.clone(), LIMITED.to_vec(), good.clone()].concat(),
+            [hex("88 1c ff"), LIMITED.to_vec()].concat(),
+            LIMITED.to_vec(),
+        ];
+        for wire in streams {
+            split_anywhere(&wire);
+        }
+    }
+
+    #[test]
+    fn the_reply_starts_with_a_byte_it_has_nowhere_else() {
+        assert!(!LIMITED[1..].contains(&LIMITED[0]));
+        assert_eq!(limited_start(b"xxSorry"), 5);
+        assert_eq!(limited_start(b"Sorry,Limite"), 12);
+        assert_eq!(limited_start(b"Sorry,x"), 0);
+        assert_eq!(limited_start(b""), 0);
     }
 }
